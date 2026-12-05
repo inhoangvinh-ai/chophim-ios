@@ -1,0 +1,80 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned .ipa
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Generate native iOS project
+        env:
+          CI: 1
+          EXPO_NO_TELEMETRY: 1
+          LANG: en_US.UTF-8
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Build unsigned app
+        env:
+          CI: 1
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace ios/Chophim.xcworkspace \
+            -scheme Chophim \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package .ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="$(ls -d ios/build/Build/Products/Release-iphoneos/*.app | head -n 1)"
+          echo "Packaging $APP_PATH"
+          rm -rf Payload Chophim-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Chophim-unsigned.ipa Payload
+          ls -lh Chophim-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: chophim-unsigned-ipa
+          path: Chophim-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
