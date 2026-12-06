@@ -7,7 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "chophim",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#0A0A0C",
+    "backgroundColor": "#0C0E14",
     "ios": {
       "bundleIdentifier": "com.chophim.tv",
       "supportsTablet": true,
@@ -20,8 +20,8 @@
       "package": "com.chophim.tv",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#0A0A0C",
-        "foregroundImage": "./assets/images/splash-icon.png"
+        "backgroundColor": "#0C0E14",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false
     },
@@ -34,14 +34,14 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#0A0A0C",
+          "backgroundColor": "#0C0E14",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 160,
+          "imageWidth": 220,
           "resizeMode": "contain",
           "dark": {
-            "backgroundColor": "#0A0A0C",
+            "backgroundColor": "#0C0E14",
             "image": "./assets/images/splash-icon.png",
-            "imageWidth": 160,
+            "imageWidth": 220,
             "resizeMode": "contain"
           }
         }

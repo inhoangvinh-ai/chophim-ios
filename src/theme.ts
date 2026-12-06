@@ -1,22 +1,31 @@
-// Dark, cinema-style design tokens for the whole app.
-// Kept separate from the Expo template theme so our screens have one source of truth.
+// Design tokens lifted from the original Chophim TV APK.
+// The TV app uses a deep navy background with an amber/gold accent, not red.
+// Source palette: resources.arsc + the Compose palette in the original classes.dex.
 
 export const theme = {
   colors: {
-    bg: '#0A0A0C',
-    bgSoft: '#0F1014',
-    surface: '#15161B',
-    surfaceAlt: '#1E2027',
-    border: '#2A2D36',
-    borderSoft: '#1F222A',
-    text: '#F4F5F7',
-    textDim: '#A2A8B4',
-    textFaint: '#6B7280',
-    brand: '#E50914',
-    brandDark: '#B0060F',
-    brandSoft: 'rgba(229, 9, 20, 0.16)',
-    gold: '#F2C14E',
-    green: '#4ADE80',
+    bg: '#0C0E14',
+    bgSoft: '#090B12',
+    surface: '#13151D',
+    surfaceAlt: '#1A1C29',
+    surfaceHigh: '#222538',
+    border: '#272A3A',
+    borderSoft: '#1A1C29',
+    text: '#F8FAFC',
+    textDim: '#94A3B8',
+    textFaint: '#5E6070',
+    brand: '#FACC15',
+    brandDark: '#FFCA28',
+    brandSoft: 'rgba(250, 204, 21, 0.14)',
+    onBrand: '#0C0E14',
+    gold: '#FFCA28',
+    goldSoft: '#FFF8E1',
+    green: '#75F7A1',
+    error: '#FFA8A8',
+    errorSoft: 'rgba(255, 168, 168, 0.12)',
+    errorBorder: 'rgba(255, 168, 168, 0.42)',
+    tmdb: '#01B4E4',
+    imdb: '#F5C518',
     white: '#FFFFFF',
     black: '#000000',
     overlay: 'rgba(0, 0, 0, 0.55)',
@@ -43,10 +52,10 @@ export type Theme = typeof theme;
 
 // Reusable gradients (expo-linear-gradient expects tuples with at least two stops).
 export const heroGradient = [
-  'rgba(10, 10, 12, 0.10)',
-  'rgba(10, 10, 12, 0.35)',
-  'rgba(10, 10, 12, 0.82)',
-  '#0A0A0C',
+  'rgba(12, 14, 20, 0.05)',
+  'rgba(12, 14, 20, 0.34)',
+  'rgba(12, 14, 20, 0.84)',
+  '#0C0E14',
 ] as const;
 
-export const cardGradient = ['transparent', 'rgba(0, 0, 0, 0.72)'] as const;
+export const cardGradient = ['transparent', 'rgba(9, 11, 18, 0.78)'] as const;

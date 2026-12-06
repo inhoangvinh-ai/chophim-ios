@@ -45,7 +45,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   labelActive: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
   },
   pressed: {
     opacity: 0.72,

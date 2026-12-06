@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { imageUrl } from '@/api/config';
+import { brandMark } from '@/assets';
 import { movieSubtitle } from '@/lib/format';
 import { theme } from '@/theme';
 import type { Movie } from '@/types/models';
@@ -37,7 +38,7 @@ export function MovieCard({ movie, width, variant = 'poster', rank }: MovieCardP
           />
         ) : (
           <View style={styles.placeholder}>
-            <Text style={styles.placeholderText}>Chophim</Text>
+            <Image source={brandMark} style={styles.placeholderLogo} contentFit="contain" />
           </View>
         )}
 
@@ -87,11 +88,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  placeholderText: {
-    color: theme.colors.textFaint,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1,
+  placeholderLogo: {
+    width: '72%',
+    height: '72%',
+    opacity: 0.55,
   },
   rankBadge: {
     position: 'absolute',

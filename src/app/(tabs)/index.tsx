@@ -1,3 +1,4 @@
+import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -11,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { getHome } from '@/api/chophim';
+import { brandLogo } from '@/assets';
 import { Chip } from '@/components/chip';
 import { HeroCarousel } from '@/components/hero-carousel';
 import { MovieRail } from '@/components/movie-rail';
@@ -83,8 +85,12 @@ export default function HomeScreen() {
     <SafeAreaView edges={['top']} style={styles.safeArea}>
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
-          <View style={styles.brandDot} />
-          <Text style={styles.brand}>CHOPHIM</Text>
+          <Image
+            source={brandLogo}
+            style={styles.brandLogo}
+            contentFit="contain"
+            accessibilityLabel="Chophim"
+          />
         </View>
         <Pressable
           accessibilityRole="button"
@@ -153,19 +159,10 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
   },
-  brandDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
-    backgroundColor: theme.colors.brand,
-  },
-  brand: {
-    color: theme.colors.text,
-    fontSize: 17,
-    fontWeight: '900',
-    letterSpacing: 3,
+  brandLogo: {
+    width: 112,
+    height: 36,
   },
   searchButton: {
     width: 34,

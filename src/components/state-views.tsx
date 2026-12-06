@@ -1,5 +1,7 @@
+import { Image } from 'expo-image';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { brandMark } from '@/assets';
 import { theme } from '@/theme';
 
 export function LoadingView({ label }: { label?: string }) {
@@ -39,7 +41,7 @@ interface EmptyStateProps {
 export function EmptyState({ title, message, actionLabel, onAction }: EmptyStateProps) {
   return (
     <View style={styles.center}>
-      <Text style={styles.emoji}>🎬</Text>
+      <Image source={brandMark} style={styles.mark} contentFit="contain" />
       <Text style={styles.title}>{title}</Text>
       {message ? <Text style={styles.dim}>{message}</Text> : null}
       {actionLabel && onAction ? (
@@ -66,6 +68,11 @@ const styles = StyleSheet.create({
   emoji: {
     fontSize: 34,
   },
+  mark: {
+    width: 84,
+    height: 84,
+    opacity: 0.9,
+  },
   title: {
     color: theme.colors.text,
     fontSize: 17,
@@ -86,7 +93,7 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.pill,
   },
   buttonText: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
     fontSize: 14,
     fontWeight: '700',
   },

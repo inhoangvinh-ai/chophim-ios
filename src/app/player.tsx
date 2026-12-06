@@ -721,7 +721,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.brand,
   },
   playGlyph: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
     fontSize: 15,
     fontWeight: '900',
     letterSpacing: -0.5,
@@ -733,9 +733,9 @@ const styles = StyleSheet.create({
     gap: theme.spacing.xs,
     padding: theme.spacing.md,
     borderRadius: theme.radius.md,
-    backgroundColor: 'rgba(229, 9, 20, 0.12)',
+    backgroundColor: theme.colors.errorSoft,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(229, 9, 20, 0.4)',
+    borderColor: theme.colors.errorBorder,
   },
   errorTitle: {
     color: theme.colors.text,
@@ -756,7 +756,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   retryText: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
     fontSize: 12,
     fontWeight: '800',
   },
@@ -783,7 +783,7 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   subtitleStatusError: {
-    color: theme.colors.gold,
+    color: theme.colors.error,
   },
   subtitleToggle: {
     borderRadius: theme.radius.pill,
@@ -806,7 +806,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   subtitleToggleTextActive: {
-    color: theme.colors.text,
+    color: theme.colors.brand,
   },
   note: {
     color: theme.colors.textFaint,
@@ -840,7 +840,7 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.pill,
   },
   primaryButtonText: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
     fontSize: 14,
     fontWeight: '700',
   },

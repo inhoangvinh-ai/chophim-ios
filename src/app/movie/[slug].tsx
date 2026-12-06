@@ -24,10 +24,10 @@ import { theme } from '@/theme';
 import type { Episode, MovieDetailResponse, ServerGroup } from '@/types/models';
 
 const BACKDROP_GRADIENT = [
-  'rgba(10,10,12,0.05)',
-  'rgba(10,10,12,0.35)',
-  'rgba(10,10,12,0.86)',
-  '#0A0A0C',
+  'rgba(12,14,20,0.05)',
+  'rgba(12,14,20,0.35)',
+  'rgba(12,14,20,0.86)',
+  '#0C0E14',
 ] as const;
 
 function BackButton({ top }: { top: number }) {
@@ -252,13 +252,13 @@ export default function MovieDetailScreen() {
               <View style={styles.ratings}>
                 {movie.tmdb?.vote_average ? (
                   <View style={styles.ratingPill}>
-                    <Text style={styles.ratingLabel}>TMDB</Text>
+                    <Text style={[styles.ratingLabel, styles.ratingLabelTmdb]}>TMDB</Text>
                     <Text style={styles.ratingValue}>{movie.tmdb.vote_average.toFixed(1)}</Text>
                   </View>
                 ) : null}
                 {movie.imdb?.vote_average ? (
                   <View style={styles.ratingPill}>
-                    <Text style={styles.ratingLabel}>IMDb</Text>
+                    <Text style={[styles.ratingLabel, styles.ratingLabelImdb]}>IMDb</Text>
                     <Text style={styles.ratingValue}>{movie.imdb.vote_average.toFixed(1)}</Text>
                   </View>
                 ) : null}
@@ -491,10 +491,15 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   ratingLabel: {
-    color: theme.colors.gold,
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.4,
+  },
+  ratingLabelTmdb: {
+    color: theme.colors.tmdb,
+  },
+  ratingLabelImdb: {
+    color: theme.colors.imdb,
   },
   ratingValue: {
     color: theme.colors.text,
@@ -529,11 +534,11 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
   },
   primaryGlyph: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
     fontSize: 12,
   },
   primaryText: {
-    color: theme.colors.white,
+    color: theme.colors.onBrand,
     fontSize: 15,
     fontWeight: '800',
   },
