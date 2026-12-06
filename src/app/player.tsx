@@ -63,12 +63,25 @@ export default function PlayerScreen() {
   const subtitleLabel = first(params.subtitleLabel) ?? '';
   const startPosition = readStartPosition(first(params.position));
 
-  const [expanded, setExpanded] = useState(false);
+  const isLandscape = width > height;
+  const [expanded, setExpanded] = useState(isLandscape);
   const [cues, setCues] = useState<SubtitleCue[]>([]);
   const [cueText, setCueText] = useState<string | null>(null);
   const [subtitleEnabled, setSubtitleEnabled] = useState(true);
   const [subtitleLoading, setSubtitleLoading] = useState(false);
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const wasLandscape = useRef(isLandscape);
+
+  // Watching a video in landscape should always use the full-screen layout.
+  // Rotating back to portrait returns to the normal player screen.
+  useEffect(() => {
+    if (isLandscape) {
+      setExpanded(true);
+    } else if (wasLandscape.current) {
+      setExpanded(false);
+    }
+    wasLandscape.current = isLandscape;
+  }, [isLandscape]);
 
   const artwork = useMemo(() => imageUrl(poster, 600), [poster]);
 
@@ -356,23 +369,53 @@ export default function PlayerScreen() {
             contentFit="contain"
             nativeControls
             fullscreenOptions={{ enable: false }}
-            allowsPictureInPicture
+            allowsPictureInPicture={false}
           />
           <SubtitleOverlay text={cueText} bottom={insets.bottom + 92} />
-          <View style={styles.floatingHeader}>{header}</View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Thoát toàn màn hình"
-            onPress={() => setExpanded(false)}
-            hitSlop={10}
-            style={({ pressed }) => [
-              styles.floatingCollapse,
-              { bottom: insets.bottom + theme.spacing.lg },
-              pressed && styles.pressed,
+          <View
+            pointerEvents="box-none"
+            style={[
+              styles.floatingControls,
+              {
+                paddingTop: insets.top + theme.spacing.sm,
+                paddingLeft: insets.left + theme.spacing.lg,
+                paddingRight: insets.right + theme.spacing.lg,
+              },
             ]}>
-            <Text style={styles.collapseGlyph}>⤡</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Thoát toàn màn hình"
+              onPress={() => setExpanded(false)}
+              hitSlop={10}
+              style={({ pressed }) => [styles.floatingButton, pressed && styles.pressed]}>
+              <Text style={styles.roundGlyph}>‹</Text>
+            </Pressable>
+
+            <View style={styles.floatingControlsSpacer} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={subtitleEnabled ? 'Tắt phụ đề' : 'Bật phụ đề'}
+              accessibilityState={{ disabled: !subtitleReady }}
+              disabled={!subtitleReady}
+              onPress={toggleSubtitles}
+              hitSlop={10}
+              style={({ pressed }) => [
+                styles.floatingButton,
+                subtitleReady && subtitleEnabled && styles.roundButtonActive,
+                !subtitleReady && styles.roundButtonDisabled,
+                pressed && styles.pressed,
+              ]}>
+              <Text
+                style={[
+                  styles.ccGlyph,
+                  subtitleReady && subtitleEnabled && styles.ccGlyphActive,
+                ]}>
+                CC
+              </Text>
+            </Pressable>
+          </View>
         </View>
       ) : (
         <View style={styles.body}>
@@ -550,12 +593,27 @@ const styles = StyleSheet.create({
     paddingBottom: theme.spacing.md,
     backgroundColor: theme.colors.bg,
   },
-  floatingHeader: {
+  floatingControls: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+  },
+  floatingControlsSpacer: {
+    flex: 1,
+  },
+  floatingButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
   },
   headerText: {
     flex: 1,
@@ -625,23 +683,6 @@ const styles = StyleSheet.create({
     color: theme.colors.white,
     fontSize: 12,
     fontWeight: '600',
-  },
-  floatingCollapse: {
-    position: 'absolute',
-    right: theme.spacing.lg,
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.22)',
-  },
-  collapseGlyph: {
-    color: theme.colors.white,
-    fontSize: 20,
-    fontWeight: '700',
   },
   info: {
     paddingHorizontal: theme.spacing.lg,
