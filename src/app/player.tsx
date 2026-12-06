@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,17 +16,36 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { getMovieDetail } from '@/api/chophim';
 import { imageUrl, resolveMediaUrl } from '@/api/config';
+import { EpisodeList } from '@/components/episode-list';
 import { SubtitleOverlay } from '@/components/subtitle-overlay';
 import { formatDuration } from '@/lib/format';
 import { findCue, parseVtt, type SubtitleCue } from '@/lib/vtt';
 import { recordHistory } from '@/store/library';
 import { theme } from '@/theme';
-import type { Movie } from '@/types/models';
+import type { Episode, Movie, MovieDetailResponse, ServerGroup } from '@/types/models';
 
 const HLS_PATTERN = /\.m3u8(?:$|[?#])/i;
 const SAVE_INTERVAL_SECONDS = 5;
 const MIN_SAVE_POSITION_SECONDS = 3;
+const LOAD_TIMEOUT_SECONDS = 15;
+// Some CDNs reject AVPlayer's default AppleCoreMedia user agent. Presenting a
+// normal iPhone Safari agent makes those hosts serve the HLS manifest normally.
+const STREAM_REQUEST_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+};
+
+interface PlaybackState {
+  url: string;
+  serverName: string;
+  episodeName: string;
+  episodeSlug: string;
+  subtitleUrl: string;
+  subtitleLabel: string;
+  position: number;
+}
 
 function first(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -34,6 +54,71 @@ function first(value: string | string[] | undefined): string | undefined {
 function readStartPosition(value: string | undefined): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function serverLabel(group: ServerGroup): string {
+  return group.ui_label || group.server_name;
+}
+
+function episodeLink(episode: Episode): string | undefined {
+  return resolveMediaUrl(episode.link_m3u8);
+}
+
+function episodeMatches(episode: Episode, playback: PlaybackState): boolean {
+  const link = episodeLink(episode);
+  if (link && playback.url && link === playback.url) return true;
+  return Boolean(playback.episodeSlug && episode.slug === playback.episodeSlug);
+}
+
+function findCurrentServerIndex(groups: ServerGroup[], playback: PlaybackState): number {
+  const byServerAndUrl = groups.findIndex(
+    (group) =>
+      serverLabel(group) === playback.serverName &&
+      Boolean(
+        playback.url &&
+          group.server_data.some((episode) => episodeLink(episode) === playback.url)
+      )
+  );
+  if (byServerAndUrl >= 0) return byServerAndUrl;
+
+  const byUrl = groups.findIndex((group) =>
+    playback.url
+      ? group.server_data.some((episode) => episodeLink(episode) === playback.url)
+      : false
+  );
+  if (byUrl >= 0) return byUrl;
+
+  const bySlugOnServer = groups.findIndex(
+    (group) =>
+      serverLabel(group) === playback.serverName &&
+      group.server_data.some((episode) => episodeMatches(episode, playback))
+  );
+  if (bySlugOnServer >= 0) return bySlugOnServer;
+
+  return groups.findIndex((group) =>
+    group.server_data.some((episode) => episodeMatches(episode, playback))
+  );
+}
+
+function findNextPlayableEpisode(
+  groups: ServerGroup[],
+  playback: PlaybackState
+): { group: ServerGroup; episode: Episode; groupIndex: number } | null {
+  const groupIndex = findCurrentServerIndex(groups, playback);
+  if (groupIndex < 0) return null;
+
+  const group = groups[groupIndex];
+  const currentIndex = group.server_data.findIndex((episode) =>
+    episodeMatches(episode, playback)
+  );
+  if (currentIndex < 0) return null;
+
+  for (let index = currentIndex + 1; index < group.server_data.length; index += 1) {
+    const episode = group.server_data[index];
+    if (episodeLink(episode)) return { group, episode, groupIndex };
+  }
+
+  return null;
 }
 
 export default function PlayerScreen() {
@@ -52,16 +137,35 @@ export default function PlayerScreen() {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
 
-  const url = resolveMediaUrl(first(params.url)) ?? '';
+  const initialUrl = resolveMediaUrl(first(params.url)) ?? '';
   const movieName = first(params.movieName) ?? 'Phim';
   const movieSlug = first(params.movieSlug) ?? '';
   const poster = first(params.poster) ?? '';
-  const serverName = first(params.serverName) ?? '';
-  const episodeName = first(params.episodeName) ?? '';
-  const episodeSlug = first(params.episodeSlug) ?? '';
-  const subtitleUrl = resolveMediaUrl(first(params.subtitleUrl)) ?? '';
-  const subtitleLabel = first(params.subtitleLabel) ?? '';
-  const startPosition = readStartPosition(first(params.position));
+  const initialServerName = first(params.serverName) ?? '';
+  const initialEpisodeName = first(params.episodeName) ?? '';
+  const initialEpisodeSlug = first(params.episodeSlug) ?? '';
+  const initialSubtitleUrl = resolveMediaUrl(first(params.subtitleUrl)) ?? '';
+  const initialSubtitleLabel = first(params.subtitleLabel) ?? '';
+  const initialPosition = readStartPosition(first(params.position));
+
+  const [playback, setPlayback] = useState<PlaybackState>(() => ({
+    url: initialUrl,
+    serverName: initialServerName,
+    episodeName: initialEpisodeName,
+    episodeSlug: initialEpisodeSlug,
+    subtitleUrl: initialSubtitleUrl,
+    subtitleLabel: initialSubtitleLabel,
+    position: initialPosition,
+  }));
+  const {
+    url,
+    serverName,
+    episodeName,
+    episodeSlug,
+    subtitleUrl,
+    subtitleLabel,
+    position: startPosition,
+  } = playback;
 
   const isLandscape = width > height;
   const [expanded, setExpanded] = useState(isLandscape);
@@ -70,7 +174,17 @@ export default function PlayerScreen() {
   const [subtitleEnabled, setSubtitleEnabled] = useState(true);
   const [subtitleLoading, setSubtitleLoading] = useState(false);
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<MovieDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailReloadKey, setDetailReloadKey] = useState(0);
+  const [serverIndex, setServerIndex] = useState(0);
+  const [episodeSheetOpen, setEpisodeSheetOpen] = useState(false);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const wasLandscape = useRef(isLandscape);
+  const autoAdvancedFrom = useRef<string | null>(null);
+  const playbackStarted = useRef(false);
 
   // Watching a video in landscape should always use the full-screen layout.
   // Rotating back to portrait returns to the normal player screen.
@@ -83,6 +197,49 @@ export default function PlayerScreen() {
     wasLandscape.current = isLandscape;
   }, [isLandscape]);
 
+  // The player only receives the selected stream from the detail screen.
+  // Fetch the full movie here so every server/episode is available in-player.
+  useEffect(() => {
+    let active = true;
+
+    if (!movieSlug) {
+      setDetail(null);
+      setDetailLoading(false);
+      setDetailError('Không tìm thấy mã phim để tải danh sách tập.');
+      return;
+    }
+
+    setDetail(null);
+    setDetailLoading(true);
+    setDetailError(null);
+
+    getMovieDetail(movieSlug)
+      .then((response) => {
+        if (active) setDetail(response);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setDetailError(
+            error instanceof Error ? error.message : 'Không tải được danh sách tập phim.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [movieSlug, detailReloadKey]);
+
+  // Keep the server tab aligned with the episode that is actually playing.
+  useEffect(() => {
+    if (!detail) return;
+    const index = findCurrentServerIndex(detail.episodes, playback);
+    if (index >= 0) setServerIndex(index);
+  }, [detail, playback]);
+
   const artwork = useMemo(() => imageUrl(poster, 600), [poster]);
 
   const source = useMemo<VideoSource>(() => {
@@ -90,6 +247,7 @@ export default function PlayerScreen() {
     return {
       uri: url,
       contentType: HLS_PATTERN.test(url) ? 'hls' : 'auto',
+      headers: STREAM_REQUEST_HEADERS,
       metadata: {
         title: episodeName ? `${movieName} · ${episodeName}` : movieName,
         artist: 'Chophim',
@@ -109,6 +267,20 @@ export default function PlayerScreen() {
   const statusEvent = useEvent(player, 'statusChange', { status: player.status });
   const playingEvent = useEvent(player, 'playingChange', { isPlaying: player.playing });
   const isPlaying = Boolean(playingEvent.isPlaying);
+
+  // Some streams never leave the native loading state (for example a dead
+  // host). Fail the attempt after a while instead of showing a spinner forever.
+  // Watching actual playback progress also catches streams that report
+  // readyToPlay but never render a frame.
+  useEffect(() => {
+    if (!url) return;
+    setLoadTimedOut(false);
+    const timer = setTimeout(() => {
+      if (!playbackStarted.current) setLoadTimedOut(true);
+    }, LOAD_TIMEOUT_SECONDS * 1000);
+
+    return () => clearTimeout(timer);
+  }, [player, url, loadAttempt]);
 
   // Keep the latest progress in a ref so we only persist every few seconds
   // and never lose the final position when the screen unmounts.
@@ -165,6 +337,41 @@ export default function PlayerScreen() {
     ]
   );
 
+  const selectEpisode = useCallback(
+    (
+      group: ServerGroup,
+      episode: Episode,
+      groupIndex: number,
+      automatic = false
+    ) => {
+      const nextUrl = resolveMediaUrl(episode.link_m3u8);
+      if (!nextUrl) return;
+
+      if (nextUrl === playback.url) {
+        autoAdvancedFrom.current = null;
+        setEpisodeSheetOpen(false);
+        return;
+      }
+
+      saveProgress(true);
+      const subtitle = episode.subtitles?.[0];
+      autoAdvancedFrom.current = automatic ? playback.url : null;
+      setServerIndex(groupIndex);
+      setPlayback({
+        url: nextUrl,
+        serverName: serverLabel(group),
+        episodeName: episode.name,
+        episodeSlug: episode.slug,
+        subtitleUrl: resolveMediaUrl(subtitle?.url) ?? '',
+        subtitleLabel: subtitle?.label ?? '',
+        position: 0,
+      });
+      setEpisodeSheetOpen(false);
+      setLoadTimedOut(false);
+    },
+    [playback.url, saveProgress]
+  );
+
   // Persist on unmount and whenever the app leaves the foreground.
   useEffect(() => () => saveProgress(true), [saveProgress]);
 
@@ -179,9 +386,11 @@ export default function PlayerScreen() {
   const resumeApplied = useRef(false);
   useEffect(() => {
     resumeApplied.current = false;
+    playbackStarted.current = false;
   }, [url]);
 
   useEventListener(player, 'sourceLoad', () => {
+    setLoadTimedOut(false);
     if (!resumeApplied.current) {
       resumeApplied.current = true;
       const duration = player.duration;
@@ -195,7 +404,17 @@ export default function PlayerScreen() {
     player.play();
   });
 
+  useEventListener(player, 'playToEnd', () => {
+    if (!detail || autoAdvancedFrom.current === playback.url) return;
+    const next = findNextPlayableEpisode(detail.episodes, playback);
+    if (!next) return;
+    selectEpisode(next.group, next.episode, next.groupIndex, true);
+  });
+
   useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+    if (Number.isFinite(currentTime) && currentTime > 0.25) {
+      playbackStarted.current = true;
+    }
     progressRef.current.position = currentTime;
     const duration = player.duration;
     if (Number.isFinite(duration) && duration > 0) progressRef.current.duration = duration;
@@ -276,7 +495,13 @@ export default function PlayerScreen() {
 
   const retry = useCallback(() => {
     if (!source) return;
-    player.replaceAsync(source).then(() => player.play()).catch(() => {});
+    playbackStarted.current = false;
+    setLoadTimedOut(false);
+    setLoadAttempt((value) => value + 1);
+    player
+      .replaceAsync(source)
+      .then(() => player.play())
+      .catch(() => setLoadTimedOut(true));
   }, [player, source]);
 
   if (!url) {
@@ -314,6 +539,75 @@ export default function PlayerScreen() {
   ]
     .filter(Boolean)
     .join(' • ');
+  const browseServer = detail?.episodes[serverIndex] ?? detail?.episodes[0] ?? null;
+  const browseEpisodeCount = browseServer?.server_data.length ?? 0;
+  const playbackFailed = statusEvent.status === 'error' || loadTimedOut;
+  const playbackErrorMessage =
+    statusEvent.status === 'error'
+      ? (statusEvent.error?.message ??
+        'Luồng phát có thể đã hết hạn hoặc server đang gặp sự cố.')
+      : `Server không phản hồi sau ${LOAD_TIMEOUT_SECONDS} giây. Hãy thử lại hoặc chọn tập/server khác.`;
+
+  const renderEpisodeBrowser = (contentWidth: number) =>
+    detailLoading ? (
+      <View style={styles.episodesStatusRow}>
+        <ActivityIndicator color={theme.colors.brand} size="small" />
+        <Text style={styles.episodesStatus}>Đang tải danh sách tập…</Text>
+      </View>
+    ) : detailError ? (
+      <View style={styles.episodesErrorRow}>
+        <Text style={[styles.episodesStatus, styles.episodesStatusError]}>{detailError}</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setDetailReloadKey((value) => value + 1)}
+          hitSlop={8}>
+          <Text style={styles.episodesRetry}>Thử lại</Text>
+        </Pressable>
+      </View>
+    ) : detail && detail.episodes.length > 0 ? (
+      <EpisodeList
+        groups={detail.episodes}
+        serverIndex={serverIndex}
+        onServerChange={setServerIndex}
+        activeEpisodeSlug={episodeSlug}
+        activeUrl={url}
+        onSelect={selectEpisode}
+        contentWidth={contentWidth}
+      />
+    ) : detail ? (
+      <Text style={styles.episodesStatus}>Phim này chưa có tập phim.</Text>
+    ) : null;
+
+  const videoStatusOverlay = playbackFailed ? (
+    <View style={styles.videoErrorOverlay}>
+      <Text style={styles.videoErrorTitle}>Không phát được video</Text>
+      <Text style={styles.videoErrorText} numberOfLines={3}>
+        {playbackErrorMessage}
+      </Text>
+      <View style={styles.videoErrorActions}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={retry}
+          style={({ pressed }) => [styles.videoRetryButton, pressed && styles.pressed]}>
+          <Text style={styles.videoRetryText}>Thử lại</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setEpisodeSheetOpen(true)}
+          style={({ pressed }) => [
+            styles.videoSecondaryButton,
+            pressed && styles.pressed,
+          ]}>
+          <Text style={styles.videoSecondaryText}>Chọn tập khác</Text>
+        </Pressable>
+      </View>
+    </View>
+  ) : statusEvent.status === 'loading' ? (
+    <View pointerEvents="none" style={styles.loadingBadge}>
+      <ActivityIndicator color={theme.colors.white} size="small" />
+      <Text style={styles.loadingText}>Đang tải luồng phát…</Text>
+    </View>
+  ) : null;
 
   const header = (
     <View style={[styles.header, { paddingTop: insets.top + theme.spacing.sm }]}>
@@ -336,6 +630,15 @@ export default function PlayerScreen() {
           </Text>
         ) : null}
       </View>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Chọn tập phim"
+        onPress={() => setEpisodeSheetOpen(true)}
+        hitSlop={10}
+        style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}>
+        <Text style={styles.listGlyph}>TẬP</Text>
+      </Pressable>
 
       <Pressable
         accessibilityRole="button"
@@ -372,6 +675,7 @@ export default function PlayerScreen() {
             allowsPictureInPicture={false}
           />
           <SubtitleOverlay text={cueText} bottom={insets.bottom + 92} />
+          {videoStatusOverlay}
 
           <View
             pointerEvents="box-none"
@@ -393,6 +697,15 @@ export default function PlayerScreen() {
             </Pressable>
 
             <View style={styles.floatingControlsSpacer} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Chọn tập phim"
+              onPress={() => setEpisodeSheetOpen(true)}
+              hitSlop={10}
+              style={({ pressed }) => [styles.floatingButton, pressed && styles.pressed]}>
+              <Text style={styles.listGlyph}>TẬP</Text>
+            </Pressable>
 
             <Pressable
               accessibilityRole="button"
@@ -431,12 +744,7 @@ export default function PlayerScreen() {
               allowsPictureInPicture
             />
             <SubtitleOverlay text={cueText} bottom={72} />
-            {statusEvent.status === 'loading' ? (
-              <View pointerEvents="none" style={styles.loadingBadge}>
-                <ActivityIndicator color={theme.colors.white} size="small" />
-                <Text style={styles.loadingText}>Đang tải luồng phát…</Text>
-              </View>
-            ) : null}
+            {videoStatusOverlay}
           </View>
 
           <ScrollView
@@ -517,13 +825,10 @@ export default function PlayerScreen() {
               </Pressable>
             </View>
 
-            {statusEvent.status === 'error' ? (
+            {playbackFailed ? (
               <View style={styles.errorBox}>
                 <Text style={styles.errorTitle}>Không phát được video</Text>
-                <Text style={styles.errorText}>
-                  {statusEvent.error?.message ??
-                    'Luồng phát có thể đã hết hạn hoặc server đang gặp sự cố.'}
-                </Text>
+                <Text style={styles.errorText}>{playbackErrorMessage}</Text>
                 <Pressable
                   accessibilityRole="button"
                   onPress={retry}
@@ -532,6 +837,16 @@ export default function PlayerScreen() {
                 </Pressable>
               </View>
             ) : null}
+
+            <View style={styles.episodesSection}>
+              <View style={styles.episodesHeader}>
+                <Text style={styles.episodesTitle}>Tập phim</Text>
+                {detail ? (
+                  <Text style={styles.episodesCount}>{browseEpisodeCount} tập</Text>
+                ) : null}
+              </View>
+              {renderEpisodeBrowser(width - theme.spacing.lg * 2)}
+            </View>
 
             <View style={styles.subtitleRow}>
               <View style={styles.subtitleInfo}>
@@ -566,12 +881,71 @@ export default function PlayerScreen() {
             </View>
 
             <Text style={styles.note}>
-              Dùng thanh điều khiển của trình phát để tua hoặc chuyển sang chế độ toàn màn hình.
-              Phụ đề ngoài được hiển thị bởi ứng dụng nên vẫn hoạt động khi xoay ngang.
+              Tập tiếp theo sẽ tự phát khi tập hiện tại kết thúc. Bạn có thể chọn tập hoặc
+              server khác ngay tại đây. Phụ đề ngoài được hiển thị bởi ứng dụng nên vẫn hoạt
+              động khi xoay ngang.
             </Text>
           </ScrollView>
         </View>
       )}
+
+      {episodeSheetOpen ? (
+        <Modal
+          visible={episodeSheetOpen}
+          transparent
+          animationType="slide"
+          presentationStyle="overFullScreen"
+          supportedOrientations={[
+            'portrait',
+            'portrait-upside-down',
+            'landscape',
+            'landscape-left',
+            'landscape-right',
+          ]}
+          onRequestClose={() => setEpisodeSheetOpen(false)}>
+          <View style={styles.sheetOverlay}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Đóng danh sách tập"
+              onPress={() => setEpisodeSheetOpen(false)}
+              style={StyleSheet.absoluteFill}
+            />
+
+            <View
+              style={[
+                styles.sheet,
+                {
+                  maxHeight: height * 0.82,
+                  paddingBottom: insets.bottom + theme.spacing.lg,
+                },
+              ]}>
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetHeader}>
+                <View style={styles.sheetTitleBlock}>
+                  <Text style={styles.sheetTitle}>Chọn tập</Text>
+                  <Text style={styles.sheetSubtitle} numberOfLines={1}>
+                    {movieName}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setEpisodeSheetOpen(false)}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.sheetClose, pressed && styles.pressed]}>
+                  <Text style={styles.sheetCloseText}>Đóng</Text>
+                </Pressable>
+              </View>
+
+              <ScrollView
+                style={styles.sheetScroll}
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.sheetContent}>
+                {renderEpisodeBrowser(Math.min(width, 760) - theme.spacing.lg * 2)}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
     </View>
   );
 }
@@ -662,6 +1036,12 @@ const styles = StyleSheet.create({
   ccGlyphActive: {
     color: theme.colors.brand,
   },
+  listGlyph: {
+    color: theme.colors.textDim,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
   videoWrap: {
     width: '100%',
     backgroundColor: theme.colors.black,
@@ -683,6 +1063,62 @@ const styles = StyleSheet.create({
     color: theme.colors.white,
     fontSize: 12,
     fontWeight: '600',
+  },
+  videoErrorOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.82)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: theme.spacing.xl,
+    gap: theme.spacing.sm,
+  },
+  videoErrorTitle: {
+    color: theme.colors.text,
+    fontSize: 16,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  videoErrorText: {
+    color: theme.colors.textDim,
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  videoErrorActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.spacing.sm,
+    marginTop: theme.spacing.sm,
+  },
+  videoRetryButton: {
+    backgroundColor: theme.colors.brand,
+    borderRadius: theme.radius.pill,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: 8,
+  },
+  videoRetryText: {
+    color: theme.colors.onBrand,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  videoSecondaryButton: {
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.24)',
+    borderRadius: theme.radius.pill,
+    paddingHorizontal: theme.spacing.lg,
+    paddingVertical: 8,
+  },
+  videoSecondaryText: {
+    color: theme.colors.text,
+    fontSize: 12,
+    fontWeight: '700',
   },
   info: {
     paddingHorizontal: theme.spacing.lg,
@@ -801,6 +1237,54 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
+  episodesSection: {
+    gap: theme.spacing.md,
+    paddingTop: theme.spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.borderSoft,
+  },
+  episodesHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: theme.spacing.md,
+  },
+  episodesTitle: {
+    color: theme.colors.text,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  episodesCount: {
+    color: theme.colors.textFaint,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  episodesStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    paddingVertical: theme.spacing.sm,
+  },
+  episodesStatus: {
+    flexShrink: 1,
+    color: theme.colors.textDim,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  episodesStatusError: {
+    color: theme.colors.error,
+  },
+  episodesErrorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  episodesRetry: {
+    color: theme.colors.brand,
+    fontSize: 12,
+    fontWeight: '800',
+  },
   subtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -884,6 +1368,70 @@ const styles = StyleSheet.create({
     color: theme.colors.onBrand,
     fontSize: 14,
     fontWeight: '700',
+  },
+  sheetOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+  },
+  sheet: {
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+    paddingHorizontal: theme.spacing.lg,
+    paddingTop: theme.spacing.sm,
+    backgroundColor: theme.colors.surface,
+    borderTopLeftRadius: theme.radius.xl,
+    borderTopRightRadius: theme.radius.xl,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+  },
+  sheetHandle: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    marginBottom: theme.spacing.sm,
+    borderRadius: 2,
+    backgroundColor: theme.colors.border,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    paddingBottom: theme.spacing.sm,
+  },
+  sheetTitleBlock: {
+    flex: 1,
+    gap: 2,
+  },
+  sheetTitle: {
+    color: theme.colors.text,
+    fontSize: 18,
+    fontWeight: '900',
+  },
+  sheetSubtitle: {
+    color: theme.colors.textDim,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  sheetClose: {
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: 7,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.surfaceAlt,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+  },
+  sheetCloseText: {
+    color: theme.colors.textDim,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  sheetScroll: {
+    flexShrink: 1,
+  },
+  sheetContent: {
+    paddingBottom: theme.spacing.sm,
   },
   pressed: {
     opacity: 0.7,
