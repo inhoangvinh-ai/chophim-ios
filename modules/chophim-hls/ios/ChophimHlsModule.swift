@@ -11,7 +11,7 @@ public final class ChophimHlsModule: Module {
 
     OnDestroy {
       VideoAssetTransportRegistry.unregisterProvider(
-        withId: ChophimHlsTransportProvider.identifier
+        withId: ChophimHlsTransportProvider.providerIdentifier
       )
     }
   }

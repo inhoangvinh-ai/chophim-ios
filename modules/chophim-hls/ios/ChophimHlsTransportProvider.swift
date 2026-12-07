@@ -2,9 +2,9 @@ import ExpoVideo
 import Foundation
 
 final class ChophimHlsTransportProvider: VideoAssetTransportProvider {
-  static let identifier = "com.chophim.hls-transport"
+  static let providerIdentifier = "com.chophim.hls-transport"
 
-  let identifier = ChophimHlsTransportProvider.identifier
+  let identifier = ChophimHlsTransportProvider.providerIdentifier
   let priority = 1000
 
   func makeLoadPlan(for source: VideoAssetSourceDescriptor) -> VideoAssetLoadPlan? {
