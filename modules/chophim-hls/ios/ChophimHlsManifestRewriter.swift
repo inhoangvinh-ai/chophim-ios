@@ -2,10 +2,14 @@ import Foundation
 
 enum ChophimHlsManifestRewriter {
   static func rewrite(
-    _ manifest: String,
+    _ rawManifest: String,
     baseURL: URL,
     makeURL: (URL, String) -> URL?
   ) -> String {
+    // The web player shows a pre-roll ad that is spliced into the playlist
+    // behind #EXT-X-DISCONTINUITY. AVPlayer is much stricter than hls.js about
+    // those blocks (different host, codec or tracks), so drop them up front.
+    let manifest = stripAds(rawManifest, baseURL: baseURL)
     let lines = manifest.components(separatedBy: .newlines)
     var output: [String] = []
     output.reserveCapacity(lines.count)
@@ -75,6 +79,168 @@ enum ChophimHlsManifestRewriter {
     }
 
     return output.joined(separator: "\n")
+  }
+
+  // MARK: - Ad stripping
+
+  /// Ad blocks longer than this are never removed, so real content that
+  /// happens to sit in a different directory is not cut by mistake.
+  private static let maxAdDuration: Double = 180
+
+  private struct Block {
+    var lines: [String] = []
+    var duration: Double = 0
+    var segmentCount = 0
+    /// Host + directory of the first segment.
+    var signature: String?
+  }
+
+  /// Removes short blocks (split by #EXT-X-DISCONTINUITY) whose segments live
+  /// on a different host or directory than the main feature. Returns the input
+  /// untouched when it is not a media playlist or no ad block is detected.
+  static func stripAds(_ manifest: String, baseURL: URL) -> String {
+    let lines = manifest.components(separatedBy: .newlines)
+    let trimmedLines = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+
+    guard !trimmedLines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF:") }),
+          trimmedLines.contains("#EXT-X-DISCONTINUITY") else {
+      return manifest
+    }
+
+    var preamble: [String] = []
+    var tail: [String] = []
+    var blocks: [Block] = []
+    var current = Block()
+    var started = false
+    var pendingDuration: Double = 0
+
+    for (index, line) in lines.enumerated() {
+      let trimmed = trimmedLines[index]
+
+      if trimmed == "#EXT-X-ENDLIST" {
+        tail.append(line)
+        continue
+      }
+
+      if trimmed == "#EXT-X-DISCONTINUITY" {
+        if !current.lines.isEmpty {
+          blocks.append(current)
+          current = Block()
+        }
+        continue
+      }
+
+      if !started {
+        if trimmed.hasPrefix("#EXTINF:") {
+          started = true
+        } else {
+          preamble.append(line)
+          continue
+        }
+      }
+
+      current.lines.append(line)
+
+      if trimmed.hasPrefix("#EXTINF:") {
+        pendingDuration = extinfDuration(trimmed)
+      } else if !trimmed.isEmpty && !trimmed.hasPrefix("#") {
+        current.segmentCount += 1
+        current.duration += pendingDuration
+        pendingDuration = 0
+        if current.signature == nil {
+          current.signature = signature(of: trimmed, baseURL: baseURL)
+        }
+      }
+    }
+    if !current.lines.isEmpty {
+      blocks.append(current)
+    }
+
+    guard blocks.count > 1 else {
+      return manifest
+    }
+
+    var weight: [String: Double] = [:]
+    for block in blocks {
+      if let signature = block.signature {
+        weight[signature, default: 0] += block.duration
+      }
+    }
+    guard let main = weight.max(by: { $0.value < $1.value })?.key else {
+      return manifest
+    }
+
+    let keep = blocks.map { block -> Bool in
+      guard let signature = block.signature else { return true }
+      return signature == main || block.duration > maxAdDuration
+    }
+    guard keep.contains(false), keep.contains(true) else {
+      return manifest
+    }
+
+    // Keys and init maps stay in effect across discontinuities, so a dropped
+    // block may have been the one that declared what a kept block relies on.
+    var output = preamble
+    var stateKey = lastTag("#EXT-X-KEY", in: preamble)
+    var stateMap = lastTag("#EXT-X-MAP", in: preamble)
+    var emittedKey = stateKey
+    var emittedMap = stateMap
+    var emittedAny = false
+
+    for (index, block) in blocks.enumerated() {
+      let startKey = stateKey
+      let startMap = stateMap
+      if let key = lastTag("#EXT-X-KEY", in: block.lines) { stateKey = key }
+      if let map = lastTag("#EXT-X-MAP", in: block.lines) { stateMap = map }
+
+      guard keep[index] else { continue }
+
+      if emittedAny {
+        output.append("#EXT-X-DISCONTINUITY")
+      }
+      if let startKey, startKey != emittedKey,
+         !hasTagBeforeSegment("#EXT-X-KEY", in: block.lines) {
+        output.append(startKey)
+      }
+      if let startMap, startMap != emittedMap,
+         !hasTagBeforeSegment("#EXT-X-MAP", in: block.lines) {
+        output.append(startMap)
+      }
+      output.append(contentsOf: block.lines)
+      emittedKey = stateKey
+      emittedMap = stateMap
+      emittedAny = true
+    }
+
+    output.append(contentsOf: tail)
+    return output.joined(separator: "\n")
+  }
+
+  private static func extinfDuration(_ line: String) -> Double {
+    let body = line.dropFirst("#EXTINF:".count)
+    let value = body.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+    return Double(value.trimmingCharacters(in: .whitespaces)) ?? 0
+  }
+
+  private static func signature(of segment: String, baseURL: URL) -> String? {
+    guard let url = URL(string: segment, relativeTo: baseURL)?.absoluteURL else {
+      return nil
+    }
+    let host = (url.host ?? "").lowercased()
+    return "\(host)|\(url.deletingLastPathComponent().path)"
+  }
+
+  private static func lastTag(_ prefix: String, in lines: [String]) -> String? {
+    lines.last { $0.trimmingCharacters(in: .whitespaces).hasPrefix(prefix) }
+  }
+
+  private static func hasTagBeforeSegment(_ prefix: String, in lines: [String]) -> Bool {
+    for line in lines {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.hasPrefix(prefix) { return true }
+      if !trimmed.isEmpty && !trimmed.hasPrefix("#") { return false }
+    }
+    return false
   }
 
   private static func rewriteURIAttribute(
