@@ -29,7 +29,33 @@ final class ChophimHlsLocalServer {
     return URLSession(configuration: configuration)
   }()
 
+  private var recentRequests: [String] = []
+
   private init() {}
+
+  private func record(method: String, status: Int, url: URL, error: Error?, variant: Int?) {
+    var line = "\(method) \(status) \(url.host ?? "?")/\(url.lastPathComponent)"
+    if let variant {
+      line += " [h\(variant)]"
+    }
+    if let error {
+      line += " err=\((error as NSError).code)"
+    }
+    stateLock.lock()
+    recentRequests.append(line)
+    if recentRequests.count > 8 {
+      recentRequests.removeFirst(recentRequests.count - 8)
+    }
+    stateLock.unlock()
+  }
+
+  /// Last few upstream requests, newest last. Shown in the player when
+  /// playback fails so the real cause (for example a 403) is visible.
+  func diagnostics() -> String {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return recentRequests.joined(separator: "\n")
+  }
 
   deinit {
     listener?.cancel()
@@ -277,14 +303,13 @@ final class ChophimHlsLocalServer {
     headers: [String: String],
     session: String
   ) {
-    let request = makeRequest(
+    performDataRequest(
       url: originalURL,
       method: "GET",
       headers: headers,
-      range: nil
-    )
-
-    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      range: nil,
+      allowHeaderFallback: true
+    ) { [weak self] data, response, error in
       guard let self else {
         return
       }
@@ -380,14 +405,13 @@ final class ChophimHlsLocalServer {
       return
     }
 
-    let request = makeRequest(
+    performDataRequest(
       url: originalURL,
       method: "GET",
       headers: headers,
-      range: range
-    )
-
-    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      range: range,
+      allowHeaderFallback: true
+    ) { [weak self] data, response, error in
       guard let self else {
         return
       }
@@ -518,14 +542,13 @@ final class ChophimHlsLocalServer {
     // The client's Range header is intentionally ignored here. A HEAD response
     // describes the whole resource, while AVPlayer gets byte ranges from the
     // manifest on its normal GET requests.
-    let request = makeRequest(
+    performDataRequest(
       url: originalURL,
       method: "HEAD",
       headers: headers,
-      range: nil
-    )
-
-    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      range: nil,
+      allowHeaderFallback: true
+    ) { [weak self] data, response, error in
       guard let self else {
         return
       }
@@ -558,7 +581,7 @@ final class ChophimHlsLocalServer {
           headers: headers
         )
       }
-    }.resume()
+    }
   }
 
   private func fetchHeadWithGet(
@@ -567,14 +590,13 @@ final class ChophimHlsLocalServer {
     kind: String,
     headers: [String: String]
   ) {
-    let request = makeRequest(
+    performDataRequest(
       url: originalURL,
       method: "GET",
       headers: headers,
-      range: "bytes=0-0"
-    )
-
-    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      range: "bytes=0-0",
+      allowHeaderFallback: true
+    ) { [weak self] data, response, error in
       guard let self else {
         return
       }
@@ -731,14 +753,18 @@ final class ChophimHlsLocalServer {
     url: URL,
     method: String,
     headers: [String: String],
-    range: String?
+    range: String?,
+    adjustHeaders: Bool = true
   ) -> URLRequest {
     var request = URLRequest(url: url)
     request.httpMethod = method
     request.timeoutInterval = 30
     request.cachePolicy = .reloadIgnoringLocalCacheData
 
-    for (name, value) in headers {
+    let effectiveHeaders = adjustHeaders
+      ? ChophimHlsHeaders.adjustedForRequest(headers, url: url)
+      : headers
+    for (name, value) in effectiveHeaders {
       request.setValue(value, forHTTPHeaderField: name)
     }
     request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -746,6 +772,106 @@ final class ChophimHlsLocalServer {
       request.setValue(range, forHTTPHeaderField: "Range")
     }
     return request
+  }
+
+  private func performDataRequest(
+    url: URL,
+    method: String,
+    headers: [String: String],
+    range: String?,
+    allowHeaderFallback: Bool,
+    completion: @escaping (Data?, URLResponse?, Error?) -> Void
+  ) {
+    let request = makeRequest(url: url, method: method, headers: headers, range: range)
+    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      guard let self else { return }
+      let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+      self.record(method: method, status: status, url: url, error: error, variant: nil)
+      let shouldFallback = allowHeaderFallback && (status == 403 || status == 401)
+      if shouldFallback {
+        self.tryFallbackDataRequests(
+          url: url,
+          method: method,
+          baseHeaders: headers,
+          range: range,
+          originalData: data,
+          originalResponse: response,
+          originalError: error,
+          completion: completion
+        )
+        return
+      }
+      completion(data, response, error)
+    }.resume()
+  }
+
+  private func tryFallbackDataRequests(
+    url: URL,
+    method: String,
+    baseHeaders: [String: String],
+    range: String?,
+    originalData: Data?,
+    originalResponse: URLResponse?,
+    originalError: Error?,
+    completion: @escaping (Data?, URLResponse?, Error?) -> Void
+  ) {
+    let variants = ChophimHlsHeaders.fallback(for: url, base: baseHeaders)
+    attemptFallbackDataRequest(
+      variants: variants,
+      index: 0,
+      url: url,
+      method: method,
+      range: range,
+      originalData: originalData,
+      originalResponse: originalResponse,
+      originalError: originalError,
+      completion: completion
+    )
+  }
+
+  private func attemptFallbackDataRequest(
+    variants: [[String: String]],
+    index: Int,
+    url: URL,
+    method: String,
+    range: String?,
+    originalData: Data?,
+    originalResponse: URLResponse?,
+    originalError: Error?,
+    completion: @escaping (Data?, URLResponse?, Error?) -> Void
+  ) {
+    guard index < variants.count else {
+      completion(originalData, originalResponse, originalError)
+      return
+    }
+
+    let request = makeRequest(
+      url: url,
+      method: method,
+      headers: variants[index],
+      range: range,
+      adjustHeaders: false
+    )
+    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      guard let self else { return }
+      let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+      self.record(method: method, status: status, url: url, error: error, variant: index)
+      if (200...299).contains(status) || status == 206 || status == 416 {
+        completion(data, response, error)
+        return
+      }
+      self.attemptFallbackDataRequest(
+        variants: variants,
+        index: index + 1,
+        url: url,
+        method: method,
+        range: range,
+        originalData: data ?? originalData,
+        originalResponse: response ?? originalResponse,
+        originalError: error ?? originalError,
+        completion: completion
+      )
+    }.resume()
   }
 
   private func parseRange(_ value: String) -> (start: Int64, end: Int64?)? {

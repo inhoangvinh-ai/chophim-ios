@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import ChophimHls from '../../modules/chophim-hls';
 import { getMovieDetail } from '@/api/chophim';
 import { imageUrl, resolveMediaUrl } from '@/api/config';
 import { EpisodeList } from '@/components/episode-list';
@@ -533,6 +534,17 @@ export default function PlayerScreen() {
     });
   }, [webPlayerUrl]);
 
+  const playbackFailed = statusEvent.status === 'error' || loadTimedOut;
+  // Last upstream requests made by the local HLS proxy (status codes), so a
+  // failure shows what the CDN actually answered.
+  const proxyDiagnostics = useMemo(() => {
+    if (!playbackFailed) return '';
+    try {
+      return (ChophimHls as { getDiagnostics?: () => string } | null)?.getDiagnostics?.() ?? '';
+    } catch {
+      return '';
+    }
+  }, [playbackFailed, loadAttempt]);
   if (!url) {
     return (
       <View style={styles.screen}>
@@ -570,12 +582,14 @@ export default function PlayerScreen() {
     .join(' • ');
   const browseServer = detail?.episodes[serverIndex] ?? detail?.episodes[0] ?? null;
   const browseEpisodeCount = browseServer?.server_data.length ?? 0;
-  const playbackFailed = statusEvent.status === 'error' || loadTimedOut;
-  const playbackErrorMessage =
+  const playbackErrorBase =
     statusEvent.status === 'error'
       ? (statusEvent.error?.message ??
         'Luồng phát có thể đã hết hạn hoặc server đang gặp sự cố.')
       : `Server không phản hồi sau ${LOAD_TIMEOUT_SECONDS} giây. Hãy thử lại hoặc chọn tập/server khác.`;
+  const playbackErrorMessage = proxyDiagnostics
+    ? `${playbackErrorBase}\n${proxyDiagnostics}`
+    : playbackErrorBase;
 
   const renderEpisodeBrowser = (contentWidth: number) =>
     detailLoading ? (
@@ -610,7 +624,7 @@ export default function PlayerScreen() {
   const videoStatusOverlay = playbackFailed ? (
     <View style={styles.videoErrorOverlay}>
       <Text style={styles.videoErrorTitle}>Không phát được video</Text>
-      <Text style={styles.videoErrorText} numberOfLines={3}>
+      <Text style={styles.videoErrorText} numberOfLines={9}>
         {playbackErrorMessage}
       </Text>
       <View style={styles.videoErrorActions}>
