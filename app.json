@@ -19,7 +19,8 @@
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoadsForMedia": true,
           "NSAllowsLocalNetworking": true
-        }
+        },
+        "NSLocalNetworkUsageDescription": "Chophim dùng máy chủ tạm trên thiết bị để phát luồng HLS."
       }
     },
     "android": {

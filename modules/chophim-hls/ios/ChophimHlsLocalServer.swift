@@ -173,9 +173,9 @@ final class ChophimHlsLocalServer {
   }
 
   private func handle(_ connection: NWConnection) {
-    connection.stateUpdateHandler = { state in
+    connection.stateUpdateHandler = { [weak connection] state in
       if case .failed = state {
-        connection.cancel()
+        connection?.cancel()
       }
     }
     connection.start(queue: queue)
@@ -375,8 +375,7 @@ final class ChophimHlsLocalServer {
         connection: connection,
         originalURL: originalURL,
         kind: kind,
-        headers: headers,
-        range: range
+        headers: headers
       )
       return
     }
@@ -414,12 +413,15 @@ final class ChophimHlsLocalServer {
         }
 
         if httpResponse.statusCode == 416 {
-          let responseHeaders = self.baseResponseHeaders(
+          var responseHeaders = self.baseResponseHeaders(
             kind: kind,
             url: originalURL,
             data: data,
             response: httpResponse
           )
+          if let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range") {
+            responseHeaders["Content-Range"] = contentRange
+          }
           self.send(
             connection: connection,
             method: method,
@@ -511,14 +513,16 @@ final class ChophimHlsLocalServer {
     connection: NWConnection,
     originalURL: URL,
     kind: String,
-    headers: [String: String],
-    range: String?
+    headers: [String: String]
   ) {
+    // The client's Range header is intentionally ignored here. A HEAD response
+    // describes the whole resource, while AVPlayer gets byte ranges from the
+    // manifest on its normal GET requests.
     let request = makeRequest(
       url: originalURL,
       method: "HEAD",
       headers: headers,
-      range: range
+      range: nil
     )
 
     urlSession.dataTask(with: request) { [weak self] data, response, error in
@@ -530,19 +534,16 @@ final class ChophimHlsLocalServer {
            let httpResponse = response as? HTTPURLResponse,
            (200...299).contains(httpResponse.statusCode) {
           let totalLength = self.totalLength(from: httpResponse, fallback: -1)
-          var responseHeaders = self.baseResponseHeaders(
+          let responseHeaders = self.baseResponseHeaders(
             kind: kind,
             url: originalURL,
             data: data,
             response: httpResponse
           )
-          if let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range") {
-            responseHeaders["Content-Range"] = contentRange
-          }
           self.send(
             connection: connection,
             method: "HEAD",
-            status: httpResponse.statusCode,
+            status: 200,
             headers: responseHeaders,
             contentLength: totalLength >= 0 ? totalLength : nil,
             body: nil
@@ -554,8 +555,7 @@ final class ChophimHlsLocalServer {
           connection: connection,
           originalURL: originalURL,
           kind: kind,
-          headers: headers,
-          range: range
+          headers: headers
         )
       }
     }.resume()
@@ -565,14 +565,13 @@ final class ChophimHlsLocalServer {
     connection: NWConnection,
     originalURL: URL,
     kind: String,
-    headers: [String: String],
-    range: String?
+    headers: [String: String]
   ) {
     let request = makeRequest(
       url: originalURL,
       method: "GET",
       headers: headers,
-      range: range ?? "bytes=0-0"
+      range: "bytes=0-0"
     )
 
     urlSession.dataTask(with: request) { [weak self] data, response, error in
@@ -606,19 +605,16 @@ final class ChophimHlsLocalServer {
           from: httpResponse,
           fallback: Int64((data ?? Data()).count)
         )
-        var responseHeaders = self.baseResponseHeaders(
+        let responseHeaders = self.baseResponseHeaders(
           kind: kind,
           url: originalURL,
           data: data,
           response: httpResponse
         )
-        if let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range") {
-          responseHeaders["Content-Range"] = contentRange
-        }
         self.send(
           connection: connection,
           method: "HEAD",
-          status: httpResponse.statusCode,
+          status: 200,
           headers: responseHeaders,
           contentLength: totalLength >= 0 ? totalLength : nil,
           body: nil
