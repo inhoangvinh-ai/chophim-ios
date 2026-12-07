@@ -3,6 +3,9 @@ import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect } from 'react';
 
+// Instantiates the local module so its OnCreate block registers the expo-video
+// HLS transport provider before the first player is created.
+import '../../modules/chophim-hls';
 import { theme } from '@/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {

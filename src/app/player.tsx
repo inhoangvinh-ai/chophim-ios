@@ -2,6 +2,7 @@ import { useEvent, useEventListener } from 'expo';
 import { router, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useVideoPlayer, VideoView, type VideoSource } from 'expo-video';
+import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -35,6 +36,14 @@ const LOAD_TIMEOUT_SECONDS = 15;
 const STREAM_REQUEST_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  Referer: 'https://tv.chophim-cdn.fun/',
+  Origin: 'https://tv.chophim-cdn.fun',
+  Accept: '*/*',
+  'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+  // Opt in to the local expo-video transport provider. It routes HLS through a
+  // loopback proxy so the player gets browser headers and the correct media
+  // type for PNG-disguised MPEG-TS segments.
+  'X-Chophim-Hls-Proxy': '1',
 };
 
 interface PlaybackState {
@@ -242,19 +251,33 @@ export default function PlayerScreen() {
 
   const artwork = useMemo(() => imageUrl(poster, 600), [poster]);
 
+  const webPlayerUrl = useMemo(() => {
+    if (!movieSlug) return 'https://tv.chophim-cdn.fun';
+    const server = serverName
+      ? `&sv=${encodeURIComponent(serverName).replace(/%20/g, '+')}`
+      : '';
+    const hash = episodeSlug
+      ? `#tap=${encodeURIComponent(episodeSlug)}${server}&channel=0&server_id=0`
+      : '';
+    return `https://tv.chophim-cdn.fun/xem/${encodeURIComponent(movieSlug)}${hash}`;
+  }, [episodeSlug, movieSlug, serverName]);
+
   const source = useMemo<VideoSource>(() => {
     if (!url) return null;
     return {
       uri: url,
       contentType: HLS_PATTERN.test(url) ? 'hls' : 'auto',
-      headers: STREAM_REQUEST_HEADERS,
+      headers: {
+        ...STREAM_REQUEST_HEADERS,
+        Referer: webPlayerUrl.split('#')[0],
+      },
       metadata: {
         title: episodeName ? `${movieName} · ${episodeName}` : movieName,
         artist: 'Chophim',
         artwork,
       },
     };
-  }, [url, movieName, episodeName, artwork]);
+  }, [url, movieName, episodeName, artwork, webPlayerUrl]);
 
   const player = useVideoPlayer(source, (instance) => {
     instance.timeUpdateEventInterval = 0.5;
@@ -504,6 +527,12 @@ export default function PlayerScreen() {
       .catch(() => setLoadTimedOut(true));
   }, [player, source]);
 
+  const openWebPlayer = useCallback(() => {
+    WebBrowser.openBrowserAsync(webPlayerUrl).catch(() => {
+      // The in-app browser may be unavailable; the error overlay stays visible.
+    });
+  }, [webPlayerUrl]);
+
   if (!url) {
     return (
       <View style={styles.screen}>
@@ -599,6 +628,16 @@ export default function PlayerScreen() {
             pressed && styles.pressed,
           ]}>
           <Text style={styles.videoSecondaryText}>Chọn tập khác</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Mở trình phát web"
+          onPress={openWebPlayer}
+          style={({ pressed }) => [
+            styles.videoSecondaryButton,
+            pressed && styles.pressed,
+          ]}>
+          <Text style={styles.videoSecondaryText}>Mở web</Text>
         </Pressable>
       </View>
     </View>

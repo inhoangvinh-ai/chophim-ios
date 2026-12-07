@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useRef, useState } from 'react';
@@ -13,7 +12,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 
-import { imageUrl } from '@/api/config';
+import { RemoteImage } from '@/components/remote-image';
 import { movieMeta } from '@/lib/format';
 import { toggleFavorite, useLibrary } from '@/store/library';
 import { heroGradient, theme } from '@/theme';
@@ -54,32 +53,36 @@ export function HeroCarousel({ movies }: { movies: Movie[] }) {
           index: itemIndex,
         })}
         renderItem={({ item }) => {
-          const backdrop = imageUrl(item.thumb_url || item.poster_url, 1400);
-          const logo = imageUrl(item.logo_url, 800);
           const saved = favorites.some((movie) => movie.slug === item.slug);
 
           return (
             <View style={{ width, height }}>
-              {backdrop ? (
-                <Image
-                  source={backdrop}
-                  style={StyleSheet.absoluteFill}
-                  contentFit="cover"
-                  transition={300}
-                  cachePolicy="memory-disk"
-                />
-              ) : null}
+              <RemoteImage
+                uri={item.thumb_url || item.poster_url}
+                fallbackUri={item.poster_url}
+                width={1400}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                transition={300}
+                cachePolicy="memory-disk"
+                placeholder={<View style={StyleSheet.absoluteFill} />}
+              />
 
               <LinearGradient colors={heroGradient} locations={[0, 0.42, 0.76, 1]} style={StyleSheet.absoluteFill} />
 
               <View style={styles.content}>
-                {logo ? (
-                  <Image source={logo} style={styles.logo} contentFit="contain" contentPosition="left" />
-                ) : (
-                  <Text style={styles.fallbackTitle} numberOfLines={2}>
-                    {item.name}
-                  </Text>
-                )}
+                <RemoteImage
+                  uri={item.logo_url}
+                  width={800}
+                  style={styles.logo}
+                  contentFit="contain"
+                  contentPosition="left"
+                  placeholder={
+                    <Text style={styles.fallbackTitle} numberOfLines={2}>
+                      {item.name}
+                    </Text>
+                  }
+                />
 
                 <Text style={styles.meta} numberOfLines={1}>
                   {movieMeta(item)}

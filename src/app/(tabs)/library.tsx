@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import {
@@ -11,8 +10,8 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { imageUrl } from '@/api/config';
 import { MovieGrid } from '@/components/movie-grid';
+import { RemoteImage } from '@/components/remote-image';
 import { EmptyState } from '@/components/state-views';
 import { formatDuration } from '@/lib/format';
 import { buildPlayerHref } from '@/lib/player-params';
@@ -27,7 +26,6 @@ import { theme } from '@/theme';
 type Tab = 'favorites' | 'history';
 
 function HistoryRow({ entry }: { entry: HistoryEntry }) {
-  const thumb = imageUrl(entry.movie.thumb_url || entry.movie.poster_url, 500);
   const progress =
     entry.duration > 0 ? Math.min(Math.max(entry.position / entry.duration, 0), 1) : 0;
   const resumePosition = progress > 0.95 ? 0 : entry.position;
@@ -55,9 +53,14 @@ function HistoryRow({ entry }: { entry: HistoryEntry }) {
         }
         style={({ pressed }) => [styles.historyMain, pressed && styles.pressed]}>
         <View style={styles.thumbWrap}>
-          {thumb ? (
-            <Image source={thumb} style={StyleSheet.absoluteFill} contentFit="cover" transition={180} />
-          ) : null}
+          <RemoteImage
+            uri={entry.movie.thumb_url || entry.movie.poster_url}
+            fallbackUri={entry.movie.poster_url}
+            width={500}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            transition={180}
+          />
           <View style={styles.playBadge}>
             <Text style={styles.playGlyph}>▶</Text>
           </View>

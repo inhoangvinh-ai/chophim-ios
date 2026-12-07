@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
@@ -14,8 +13,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getMovieDetail } from '@/api/chophim';
-import { imageUrl } from '@/api/config';
 import { Chip } from '@/components/chip';
+import { RemoteImage } from '@/components/remote-image';
 import { EmptyState, ErrorView, LoadingView } from '@/components/state-views';
 import { formatCompactNumber, formatDuration, stripHtml } from '@/lib/format';
 import { buildPlayerHref } from '@/lib/player-params';
@@ -184,8 +183,6 @@ export default function MovieDetailScreen() {
     );
   }
 
-  const backdrop = imageUrl(movie.thumb_url || movie.poster_url, 1400);
-  const poster = imageUrl(movie.poster_url, 500);
   const description = stripHtml(movie.content);
   const backdropHeight = Math.min(width * 0.86, 460);
   const columns = width >= 700 ? 5 : 4;
@@ -216,15 +213,16 @@ export default function MovieDetailScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: insets.bottom + theme.spacing.xxxl }}>
         <View style={{ height: backdropHeight }}>
-          {backdrop ? (
-            <Image
-              source={backdrop}
-              style={StyleSheet.absoluteFill}
-              contentFit="cover"
-              transition={250}
-              cachePolicy="memory-disk"
-            />
-          ) : null}
+          <RemoteImage
+            uri={movie.thumb_url || movie.poster_url}
+            fallbackUri={movie.poster_url}
+            width={1400}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            transition={250}
+            cachePolicy="memory-disk"
+            placeholder={<View style={StyleSheet.absoluteFill} />}
+          />
           <LinearGradient
             colors={BACKDROP_GRADIENT}
             locations={[0, 0.4, 0.78, 1]}
@@ -236,9 +234,14 @@ export default function MovieDetailScreen() {
         <View style={styles.body}>
           <View style={styles.posterRow}>
             <View style={styles.posterWrap}>
-              {poster ? (
-                <Image source={poster} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} />
-              ) : null}
+              <RemoteImage
+                uri={movie.poster_url}
+                fallbackUri={movie.thumb_url}
+                width={500}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                transition={200}
+              />
             </View>
             <View style={styles.headInfo}>
               <Text style={styles.movieName}>{movie.name}</Text>

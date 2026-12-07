@@ -17,7 +17,8 @@
       },
       "infoPlist": {
         "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoadsForMedia": true
+          "NSAllowsArbitraryLoadsForMedia": true,
+          "NSAllowsLocalNetworking": true
         }
       }
     },

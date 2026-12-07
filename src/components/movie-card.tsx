@@ -1,9 +1,7 @@
-import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { imageUrl } from '@/api/config';
-import { brandMark } from '@/assets';
+import { RemoteImage } from '@/components/remote-image';
 import { movieSubtitle } from '@/lib/format';
 import { theme } from '@/theme';
 import type { Movie } from '@/types/models';
@@ -17,7 +15,10 @@ interface MovieCardProps {
 
 export function MovieCard({ movie, width, variant = 'poster', rank }: MovieCardProps) {
   const landscape = variant === 'landscape';
-  const source = imageUrl(landscape ? movie.thumb_url || movie.poster_url : movie.poster_url, landscape ? 700 : 400);
+  const primary = landscape
+    ? movie.thumb_url || movie.poster_url
+    : movie.poster_url || movie.thumb_url;
+  const alternate = landscape ? movie.poster_url : movie.thumb_url;
 
   return (
     <Pressable
@@ -28,19 +29,15 @@ export function MovieCard({ movie, width, variant = 'poster', rank }: MovieCardP
       }
       style={({ pressed }) => [styles.container, { width }, pressed && styles.pressed]}>
       <View style={[styles.imageWrap, landscape ? styles.landscape : styles.poster]}>
-        {source ? (
-          <Image
-            source={source}
-            style={StyleSheet.absoluteFill}
-            contentFit="cover"
-            transition={220}
-            cachePolicy="memory-disk"
-          />
-        ) : (
-          <View style={styles.placeholder}>
-            <Image source={brandMark} style={styles.placeholderLogo} contentFit="contain" />
-          </View>
-        )}
+        <RemoteImage
+          uri={primary}
+          fallbackUri={alternate}
+          width={landscape ? 700 : 400}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          transition={220}
+          cachePolicy="memory-disk"
+        />
 
         {typeof rank === 'number' ? (
           <View style={styles.rankBadge}>
@@ -82,16 +79,6 @@ const styles = StyleSheet.create({
   },
   landscape: {
     aspectRatio: 16 / 9,
-  },
-  placeholder: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  placeholderLogo: {
-    width: '72%',
-    height: '72%',
-    opacity: 0.55,
   },
   rankBadge: {
     position: 'absolute',

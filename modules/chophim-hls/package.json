@@ -1,0 +1,8 @@
+{
+  "name": "chophim-hls",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Native HLS transport provider for Chophim.",
+  "main": "index.ts",
+  "types": "index.ts"
+}

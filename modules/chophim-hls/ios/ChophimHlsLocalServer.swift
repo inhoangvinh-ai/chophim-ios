@@ -1,0 +1,880 @@
+import Foundation
+import Network
+
+// AVFoundation only supports intercepting HLS playlists through
+// AVAssetResourceLoader; media segments are fetched by its own loader. A
+// loopback HTTP proxy lets the player use its normal loader while we add the
+// browser headers, follow upstream redirects, and replace the CDN's
+// `image/png` Content-Type with `video/mp2t`.
+final class ChophimHlsLocalServer {
+  static let shared = ChophimHlsLocalServer()
+
+  private let queue = DispatchQueue(label: "com.chophim.hls.local-server")
+  private let stateLock = NSLock()
+  private var listener: NWListener?
+  private var boundPort: UInt16?
+  private var sessions: [String: [String: String]] = [:]
+
+  private let urlSession: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 90
+    configuration.httpShouldSetCookies = true
+    configuration.httpCookieStorage = .shared
+    configuration.httpCookieAcceptPolicy = .always
+    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.httpAdditionalHeaders = [
+      "Accept-Encoding": "identity"
+    ]
+    return URLSession(configuration: configuration)
+  }()
+
+  private init() {}
+
+  deinit {
+    listener?.cancel()
+    urlSession.invalidateAndCancel()
+  }
+
+  func start() throws -> UInt16 {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+
+    if let boundPort {
+      return boundPort
+    }
+
+    let parameters = NWParameters.tcp
+    parameters.allowLocalEndpointReuse = true
+
+    // NWListener does not honor requiredLocalEndpoint. The port is token-gated
+    // and only reachable from this device's network interfaces.
+    let listener = try NWListener(using: parameters, on: .any)
+    listener.newConnectionHandler = { [weak self] connection in
+      self?.handle(connection)
+    }
+
+    let semaphore = DispatchSemaphore(value: 0)
+    var result: Result<UInt16, Error>?
+    var finished = false
+    listener.stateUpdateHandler = { state in
+      guard !finished else {
+        return
+      }
+      switch state {
+      case .ready:
+        finished = true
+        if let port = listener.port?.rawValue, port > 0 {
+          result = .success(port)
+        } else {
+          result = .failure(Self.error("Không lấy được cổng máy chủ HLS."))
+        }
+        semaphore.signal()
+      case .failed(let error):
+        finished = true
+        result = .failure(error)
+        semaphore.signal()
+      default:
+        break
+      }
+    }
+
+    listener.start(queue: queue)
+    if semaphore.wait(timeout: .now() + 5) == .timedOut {
+      listener.cancel()
+      throw Self.error("Máy chủ HLS cục bộ không khởi động được.")
+    }
+
+    guard let result else {
+      listener.cancel()
+      throw Self.error("Máy chủ HLS cục bộ không khởi động được.")
+    }
+
+    switch result {
+    case .success(let port):
+      self.listener = listener
+      self.boundPort = port
+      return port
+    case .failure(let error):
+      listener.cancel()
+      throw error
+    }
+  }
+
+  func createSession(headers: [String: String]) -> String {
+    let identifier = UUID().uuidString
+    stateLock.lock()
+    sessions[identifier] = ChophimHlsHeaders.normalized(headers)
+    stateLock.unlock()
+    return identifier
+  }
+
+  func removeSession(_ identifier: String) {
+    stateLock.lock()
+    sessions.removeValue(forKey: identifier)
+    stateLock.unlock()
+  }
+
+  func localURL(original: URL, kind: String, session: String) -> URL? {
+    guard let scheme = original.scheme?.lowercased(),
+          scheme == "http" || scheme == "https" else {
+      return nil
+    }
+
+    stateLock.lock()
+    let port = boundPort
+    stateLock.unlock()
+    guard let port else {
+      return nil
+    }
+
+    var components = URLComponents()
+    components.scheme = "http"
+    components.host = "127.0.0.1"
+    components.port = Int(port)
+    components.path = "/hls/\(session)/\(fileName(original: original, kind: kind))"
+    components.queryItems = [
+      URLQueryItem(name: "u", value: original.absoluteString),
+      URLQueryItem(name: "k", value: kind),
+      URLQueryItem(name: "s", value: session)
+    ]
+    return components.url
+  }
+
+  private func fileName(original: URL, kind: String) -> String {
+    let pathExtension = original.pathExtension.lowercased()
+
+    switch kind {
+    case "manifest":
+      if pathExtension == "vtt" || pathExtension == "webvtt" {
+        return "manifest.vtt"
+      }
+      return "manifest.m3u8"
+    case "key":
+      return "key.bin"
+    case "init":
+      return pathExtension == "m4s" ? "init.m4s" : "init.mp4"
+    case "segment":
+      if ["m4s", "mp4", "m4v"].contains(pathExtension) {
+        return "segment.m4s"
+      }
+      if ["aac", "m4a"].contains(pathExtension) {
+        return "segment.\(pathExtension)"
+      }
+      if pathExtension == "mp3" {
+        return "segment.mp3"
+      }
+      return "segment.ts"
+    case "asset":
+      return pathExtension.isEmpty ? "asset.bin" : "asset.\(pathExtension)"
+    default:
+      return pathExtension.isEmpty ? "resource.bin" : "resource.\(pathExtension)"
+    }
+  }
+
+  private func handle(_ connection: NWConnection) {
+    connection.stateUpdateHandler = { state in
+      if case .failed = state {
+        connection.cancel()
+      }
+    }
+    connection.start(queue: queue)
+    receive(connection: connection, buffer: Data())
+  }
+
+  private func receive(connection: NWConnection, buffer: Data) {
+    connection.receive(
+      minimumIncompleteLength: 1,
+      maximumLength: 64 * 1024
+    ) { [weak self] data, _, isComplete, error in
+      guard let self else {
+        connection.cancel()
+        return
+      }
+
+      var nextBuffer = buffer
+      if let data {
+        nextBuffer.append(data)
+      }
+
+      if let headerEnd = nextBuffer.range(of: Data("\r\n\r\n".utf8)) {
+        let headerData = nextBuffer.subdata(in: 0..<headerEnd.lowerBound)
+        self.route(connection: connection, headerData: headerData)
+        return
+      }
+
+      if error != nil || isComplete || nextBuffer.count > 64 * 1024 {
+        connection.cancel()
+        return
+      }
+
+      self.receive(connection: connection, buffer: nextBuffer)
+    }
+  }
+
+  private func route(connection: NWConnection, headerData: Data) {
+    guard let request = parseRequest(headerData) else {
+      sendError(connection: connection, method: "GET", status: 400, message: "Yêu cầu không hợp lệ.")
+      return
+    }
+
+    guard request.method == "GET" || request.method == "HEAD" else {
+      sendError(connection: connection, method: request.method, status: 405, message: "Phương thức không hỗ trợ.")
+      return
+    }
+
+    guard let components = URLComponents(string: request.target),
+          components.path.hasPrefix("/hls/"),
+          let queryItems = components.queryItems,
+          let originalString = queryItems.first(where: { $0.name == "u" })?.value,
+          let sessionIdentifier = queryItems.first(where: { $0.name == "s" })?.value,
+          let originalURL = URL(string: originalString),
+          let scheme = originalURL.scheme?.lowercased(),
+          scheme == "http" || scheme == "https" else {
+      sendError(connection: connection, method: request.method, status: 400, message: "Đường dẫn HLS không hợp lệ.")
+      return
+    }
+
+    guard let headers = headers(for: sessionIdentifier) else {
+      sendError(connection: connection, method: request.method, status: 403, message: "Phiên HLS không hợp lệ.")
+      return
+    }
+
+    let kind = queryItems.first(where: { $0.name == "k" })?.value ?? "asset"
+    let range = request.headers["range"]
+
+    if kind == "manifest" {
+      fetchManifest(
+        connection: connection,
+        method: request.method,
+        originalURL: originalURL,
+        headers: headers,
+        session: sessionIdentifier
+      )
+    } else {
+      fetchResource(
+        connection: connection,
+        method: request.method,
+        originalURL: originalURL,
+        kind: kind,
+        headers: headers,
+        range: range
+      )
+    }
+  }
+
+  private func headers(for sessionIdentifier: String) -> [String: String]? {
+    stateLock.lock()
+    let headers = sessions[sessionIdentifier]
+    stateLock.unlock()
+    return headers
+  }
+
+  private func fetchManifest(
+    connection: NWConnection,
+    method: String,
+    originalURL: URL,
+    headers: [String: String],
+    session: String
+  ) {
+    let request = makeRequest(
+      url: originalURL,
+      method: "GET",
+      headers: headers,
+      range: nil
+    )
+
+    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      guard let self else {
+        return
+      }
+      self.queue.async {
+        if let error {
+          self.sendError(
+            connection: connection,
+            method: method,
+            status: 502,
+            message: "Không tải được manifest: \(error.localizedDescription)"
+          )
+          return
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200...299).contains(httpResponse.statusCode) else {
+          let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+          self.sendError(
+            connection: connection,
+            method: method,
+            status: 502,
+            message: "Manifest trả về HTTP \(status)."
+          )
+          return
+        }
+
+        let body = data ?? Data()
+        let finalURL = httpResponse.url ?? originalURL
+        let isWebVTT = body.starts(with: Data("WEBVTT".utf8))
+
+        let payload: Data
+        if isWebVTT {
+          payload = body
+        } else if let text = String(data: body, encoding: .utf8),
+                  text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+          payload = Data(
+            ChophimHlsManifestRewriter.rewrite(
+              text,
+              baseURL: finalURL,
+              makeURL: { [weak self] absoluteURL, kind in
+                self?.localURL(
+                  original: absoluteURL,
+                  kind: kind,
+                  session: session
+                )
+              }
+            ).utf8
+          )
+        } else {
+          let snippet = String(data: body.prefix(160), encoding: .utf8)?
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          self.sendError(
+            connection: connection,
+            method: method,
+            status: 502,
+            message: "Manifest không hợp lệ. \(snippet)"
+          )
+          return
+        }
+
+        self.send(
+          connection: connection,
+          method: method,
+          status: 200,
+          headers: [
+            "Content-Type": isWebVTT ? "text/vtt" : "application/vnd.apple.mpegurl",
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "bytes"
+          ],
+          contentLength: Int64(payload.count),
+          body: payload
+        )
+      }
+    }.resume()
+  }
+
+  private func fetchResource(
+    connection: NWConnection,
+    method: String,
+    originalURL: URL,
+    kind: String,
+    headers: [String: String],
+    range: String?
+  ) {
+    if method == "HEAD" {
+      fetchHead(
+        connection: connection,
+        originalURL: originalURL,
+        kind: kind,
+        headers: headers,
+        range: range
+      )
+      return
+    }
+
+    let request = makeRequest(
+      url: originalURL,
+      method: "GET",
+      headers: headers,
+      range: range
+    )
+
+    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      guard let self else {
+        return
+      }
+      self.queue.async {
+        if let error {
+          self.sendError(
+            connection: connection,
+            method: method,
+            status: 502,
+            message: "Không tải được tài nguyên: \(error.localizedDescription)"
+          )
+          return
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+          self.sendError(
+            connection: connection,
+            method: method,
+            status: 502,
+            message: "Phản hồi không hợp lệ."
+          )
+          return
+        }
+
+        if httpResponse.statusCode == 416 {
+          let responseHeaders = self.baseResponseHeaders(
+            kind: kind,
+            url: originalURL,
+            data: data,
+            response: httpResponse
+          )
+          self.send(
+            connection: connection,
+            method: method,
+            status: 416,
+            headers: responseHeaders,
+            contentLength: 0,
+            body: Data()
+          )
+          return
+        }
+
+        guard (200...299).contains(httpResponse.statusCode) else {
+          let snippet = String(data: (data ?? Data()).prefix(160), encoding: .utf8)?
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          self.sendError(
+            connection: connection,
+            method: method,
+            status: 502,
+            message: "Tài nguyên trả về HTTP \(httpResponse.statusCode). \(snippet)"
+          )
+          return
+        }
+
+        var payload = data ?? Data()
+        var status = httpResponse.statusCode
+        var contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range")
+        var totalLength = self.totalLength(
+          from: httpResponse,
+          fallback: Int64(payload.count)
+        )
+
+        if httpResponse.statusCode == 200,
+           let range,
+           let parsedRange = self.parseRange(range) {
+          guard parsedRange.start < Int64(payload.count) else {
+            self.send(
+              connection: connection,
+              method: method,
+              status: 416,
+              headers: [
+                "Content-Type": "text/plain; charset=utf-8",
+                "Content-Range": "bytes */\(payload.count)",
+                "Cache-Control": "no-store"
+              ],
+              contentLength: 0,
+              body: Data()
+            )
+            return
+          }
+
+          let start = Int(parsedRange.start)
+          let requestedEnd = parsedRange.end ?? Int64(payload.count - 1)
+          let end = Int(
+            min(
+              max(requestedEnd, Int64(start)),
+              Int64(payload.count - 1)
+            )
+          )
+          payload = payload.subdata(in: start..<(end + 1))
+          status = 206
+          totalLength = max(totalLength, Int64(end + 1))
+          contentRange = "bytes \(start)-\(end)/\(totalLength)"
+        }
+
+        var responseHeaders = self.baseResponseHeaders(
+          kind: kind,
+          url: originalURL,
+          data: payload,
+          response: httpResponse
+        )
+        if let contentRange {
+          responseHeaders["Content-Range"] = contentRange
+        }
+
+        self.send(
+          connection: connection,
+          method: method,
+          status: status,
+          headers: responseHeaders,
+          contentLength: Int64(payload.count),
+          body: payload
+        )
+      }
+    }.resume()
+  }
+
+  private func fetchHead(
+    connection: NWConnection,
+    originalURL: URL,
+    kind: String,
+    headers: [String: String],
+    range: String?
+  ) {
+    let request = makeRequest(
+      url: originalURL,
+      method: "HEAD",
+      headers: headers,
+      range: range
+    )
+
+    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      guard let self else {
+        return
+      }
+      self.queue.async {
+        if error == nil,
+           let httpResponse = response as? HTTPURLResponse,
+           (200...299).contains(httpResponse.statusCode) {
+          let totalLength = self.totalLength(from: httpResponse, fallback: -1)
+          var responseHeaders = self.baseResponseHeaders(
+            kind: kind,
+            url: originalURL,
+            data: data,
+            response: httpResponse
+          )
+          if let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range") {
+            responseHeaders["Content-Range"] = contentRange
+          }
+          self.send(
+            connection: connection,
+            method: "HEAD",
+            status: httpResponse.statusCode,
+            headers: responseHeaders,
+            contentLength: totalLength >= 0 ? totalLength : nil,
+            body: nil
+          )
+          return
+        }
+
+        self.fetchHeadWithGet(
+          connection: connection,
+          originalURL: originalURL,
+          kind: kind,
+          headers: headers,
+          range: range
+        )
+      }
+    }.resume()
+  }
+
+  private func fetchHeadWithGet(
+    connection: NWConnection,
+    originalURL: URL,
+    kind: String,
+    headers: [String: String],
+    range: String?
+  ) {
+    let request = makeRequest(
+      url: originalURL,
+      method: "GET",
+      headers: headers,
+      range: range ?? "bytes=0-0"
+    )
+
+    urlSession.dataTask(with: request) { [weak self] data, response, error in
+      guard let self else {
+        return
+      }
+      self.queue.async {
+        if let error {
+          self.sendError(
+            connection: connection,
+            method: "HEAD",
+            status: 502,
+            message: "Không lấy được thông tin tài nguyên: \(error.localizedDescription)"
+          )
+          return
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200...299).contains(httpResponse.statusCode) else {
+          let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+          self.sendError(
+            connection: connection,
+            method: "HEAD",
+            status: 502,
+            message: "Tài nguyên trả về HTTP \(status)."
+          )
+          return
+        }
+
+        let totalLength = self.totalLength(
+          from: httpResponse,
+          fallback: Int64((data ?? Data()).count)
+        )
+        var responseHeaders = self.baseResponseHeaders(
+          kind: kind,
+          url: originalURL,
+          data: data,
+          response: httpResponse
+        )
+        if let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range") {
+          responseHeaders["Content-Range"] = contentRange
+        }
+        self.send(
+          connection: connection,
+          method: "HEAD",
+          status: httpResponse.statusCode,
+          headers: responseHeaders,
+          contentLength: totalLength >= 0 ? totalLength : nil,
+          body: nil
+        )
+      }
+    }.resume()
+  }
+
+  private func baseResponseHeaders(
+    kind: String,
+    url: URL,
+    data: Data?,
+    response: HTTPURLResponse?
+  ) -> [String: String] {
+    return [
+      "Content-Type": contentType(
+        kind: kind,
+        url: url,
+        data: data,
+        response: response
+      ),
+      "Cache-Control": "no-store",
+      "Accept-Ranges": "bytes"
+    ]
+  }
+
+  private func contentType(
+    kind: String,
+    url: URL,
+    data: Data?,
+    response: HTTPURLResponse?
+  ) -> String {
+    let pathExtension = url.pathExtension.lowercased()
+
+    switch kind {
+    case "key":
+      return "application/octet-stream"
+    case "init":
+      return "video/mp4"
+    case "segment":
+      if ["m4s", "mp4", "m4v"].contains(pathExtension) {
+        return "video/mp4"
+      }
+      if ["aac", "m4a"].contains(pathExtension) {
+        return "audio/mp4"
+      }
+      if pathExtension == "mp3" {
+        return "audio/mpeg"
+      }
+      return "video/mp2t"
+    case "asset":
+      if let data, data.starts(with: Data("WEBVTT".utf8)) {
+        return "text/vtt"
+      }
+      switch pathExtension {
+      case "vtt":
+        return "text/vtt"
+      case "srt":
+        return "text/plain; charset=utf-8"
+      case "json":
+        return "application/json"
+      case "jpg", "jpeg":
+        return "image/jpeg"
+      case "png":
+        return "image/png"
+      case "webp":
+        return "image/webp"
+      default:
+        return response?.mimeType ?? "application/octet-stream"
+      }
+    default:
+      return response?.mimeType ?? "application/octet-stream"
+    }
+  }
+
+  private func parseRequest(_ data: Data) -> Request? {
+    guard let text = String(data: data, encoding: .utf8) else {
+      return nil
+    }
+
+    let lines = text.components(separatedBy: "\r\n")
+    guard let requestLine = lines.first else {
+      return nil
+    }
+
+    let parts = requestLine.split(separator: " ").map(String.init)
+    guard parts.count >= 2 else {
+      return nil
+    }
+
+    var headers: [String: String] = [:]
+    for line in lines.dropFirst() {
+      guard let separator = line.firstIndex(of: ":") else {
+        continue
+      }
+      let name = String(line[..<separator])
+        .trimmingCharacters(in: .whitespaces)
+        .lowercased()
+      let value = String(line[line.index(after: separator)...])
+        .trimmingCharacters(in: .whitespaces)
+      if !name.isEmpty {
+        headers[name] = value
+      }
+    }
+
+    return Request(
+      method: parts[0].uppercased(),
+      target: parts[1],
+      headers: headers
+    )
+  }
+
+  private func makeRequest(
+    url: URL,
+    method: String,
+    headers: [String: String],
+    range: String?
+  ) -> URLRequest {
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    request.timeoutInterval = 30
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+
+    for (name, value) in headers {
+      request.setValue(value, forHTTPHeaderField: name)
+    }
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    if let range {
+      request.setValue(range, forHTTPHeaderField: "Range")
+    }
+    return request
+  }
+
+  private func parseRange(_ value: String) -> (start: Int64, end: Int64?)? {
+    let lowercased = value.lowercased()
+    guard lowercased.hasPrefix("bytes=") else {
+      return nil
+    }
+    let spec = value.dropFirst("bytes=".count)
+    guard !spec.contains(",") else {
+      return nil
+    }
+    let parts = spec.split(
+      separator: "-",
+      maxSplits: 1,
+      omittingEmptySubsequences: false
+    )
+    guard parts.count == 2,
+          let start = Int64(parts[0]),
+          start >= 0 else {
+      return nil
+    }
+    let end = parts[1].isEmpty ? nil : Int64(parts[1])
+    return (start, end)
+  }
+
+  private func totalLength(from response: HTTPURLResponse, fallback: Int64) -> Int64 {
+    if let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
+       let totalPart = contentRange.split(separator: "/").last,
+       let total = Int64(totalPart) {
+      return total
+    }
+    let expected = response.expectedContentLength
+    if expected > 0 {
+      return expected
+    }
+    return fallback
+  }
+
+  private func sendError(
+    connection: NWConnection,
+    method: String,
+    status: Int,
+    message: String
+  ) {
+    NSLog("[ChophimHls] \(status): \(message)")
+    let body = Data(message.utf8)
+    send(
+      connection: connection,
+      method: method,
+      status: status,
+      headers: [
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store"
+      ],
+      contentLength: Int64(body.count),
+      body: body
+    )
+  }
+
+  private func send(
+    connection: NWConnection,
+    method: String,
+    status: Int,
+    headers: [String: String],
+    contentLength: Int64?,
+    body: Data?
+  ) {
+    var responseHeaders = headers
+    responseHeaders["Connection"] = "close"
+    if let contentLength, contentLength >= 0 {
+      responseHeaders["Content-Length"] = String(contentLength)
+    }
+
+    var head = "HTTP/1.1 \(status) \(reason(for: status))\r\n"
+    for (name, value) in responseHeaders {
+      head += "\(name): \(value)\r\n"
+    }
+    head += "\r\n"
+
+    var payload = Data(head.utf8)
+    if method != "HEAD", let body {
+      payload.append(body)
+    }
+
+    connection.send(content: payload, completion: .contentProcessed { _ in
+      connection.cancel()
+    })
+  }
+
+  private func reason(for status: Int) -> String {
+    switch status {
+    case 200:
+      return "OK"
+    case 206:
+      return "Partial Content"
+    case 400:
+      return "Bad Request"
+    case 403:
+      return "Forbidden"
+    case 404:
+      return "Not Found"
+    case 405:
+      return "Method Not Allowed"
+    case 416:
+      return "Range Not Satisfiable"
+    case 500:
+      return "Internal Server Error"
+    case 502:
+      return "Bad Gateway"
+    default:
+      return "OK"
+    }
+  }
+
+  private static func error(_ message: String) -> NSError {
+    return NSError(
+      domain: "ChophimHlsLocalServer",
+      code: 1,
+      userInfo: [NSLocalizedDescriptionKey: message]
+    )
+  }
+
+  private struct Request {
+    let method: String
+    let target: String
+    let headers: [String: String]
+  }
+}
