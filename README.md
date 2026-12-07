@@ -15,6 +15,10 @@ uses `expo-video` for HLS playback.
 - Movie detail with server switching, episode grid, ratings and metadata.
 - HLS playback with native controls, resume position, ±10s seek, replay and an
   in-app full-screen mode.
+- A loopback HLS proxy that adds browser request headers, follows redirects,
+  honors byte ranges and corrects the CDN's PNG-disguised MPEG-TS segments.
+- Image fallbacks that use direct `phimimg.com` URLs and `wsrv.nl` for other
+  hosts, with a branded placeholder when every candidate fails.
 - External WebVTT subtitles fetched and rendered by the app, with a CC toggle.
 - Favorites and watch history stored locally with `expo-sqlite/kv-store`.
 - iPhone and iPad layouts (`supportsTablet: true`, all orientations).
@@ -22,7 +26,8 @@ uses `expo-video` for HLS playback.
 ## Requirements
 
 - Node.js 20 or newer.
-- An iPhone or iPad with [Expo Go](https://expo.dev/go) for JS-only testing.
+- An iPhone or iPad with [Expo Go](https://expo.dev/go) for JS-only testing, or
+  a development/production build for the native HLS proxy.
 - For a signed installable build: a free or paid Expo account and an Apple
   Developer account for signing. No Mac is required; builds run on EAS.
 - For a free unsigned build: a GitHub account. GitHub's macOS runners compile
@@ -35,8 +40,10 @@ npm install
 npx expo start
 ```
 
-Scan the QR code with Expo Go. All native modules used by the app are part of
-the Expo Go runtime, so the screens and playback work without a custom build.
+Scan the QR code with Expo Go to browse the UI. The HLS proxy lives in a local
+native module, so playback of the protected movie CDN needs a development or
+production build. Without that module the player falls back to plain native HLS
+and may fail on sources that require browser headers.
 
 To point the app at another backend, set `EXPO_PUBLIC_API_BASE` before starting:
 
@@ -129,12 +136,18 @@ A free Apple ID signature expires after 7 days; re-run Sideloadly to refresh it.
 The unsigned artifact is not installable by itself and cannot be submitted to
 the App Store. Use the EAS route above for TestFlight or store distribution.
 
+The latest artifact built from this checkout is
+`../Chophim-unsigned.ipa` (`com.chophim.tv`).
+
 ## Configuration
 
 - `app.json` — app name, bundle identifier (`com.chophim.tv`), iPad support,
-  dark UI, splash screen and `expo-video` background/PiP options.
+  dark UI, splash screen, ATS/local-network permission and `expo-video`
+  background/PiP options.
 - `eas.json` — development, preview and production build profiles.
-- `src/api/config.ts` — backend base URL and image proxy.
+- `src/api/config.ts` — backend base URL, image proxy and image fallback rules.
+- `modules/chophim-hls/` — local Expo module with the loopback HLS proxy. It
+  registers an `expo-video` asset transport provider at startup.
 
 Background playback and Picture-in-Picture are enabled in the `expo-video`
 config plugin. They require a development or production build; Expo Go ignores
@@ -143,13 +156,15 @@ native config plugins.
 ## Project layout
 
 ```text
+modules/
+  chophim-hls/         Native HLS transport module + loopback HTTP proxy
 src/
   app/                 Expo Router screens
     (tabs)/            Home, Browse, Search, Library
     movie/[slug].tsx   Movie detail and episodes
     player.tsx         HLS player and subtitle overlay
   api/                 Backend client and typed endpoints
-  components/          Reusable UI
+  components/          Reusable UI, including RemoteImage fallbacks
   lib/                 Formatting, VTT parser, player params, grid helpers
   store/               Local favorites/history/search store
   types/               Backend and app models
@@ -167,6 +182,10 @@ The verified backend contract lives in `../docs/api-reference.md`.
   parses the VTT file and draws the active cue over the video. Native controls
   still handle scrubbing; the CC button controls the overlay.
 - HLS sources are not cached on iOS (platform limitation).
+- Some movie segment hosts use Cloudflare hotlink/bot protection. The proxy
+  sends browser-like headers, but it cannot bypass IP or TLS-fingerprint blocks.
+  If native playback still fails, the error overlay's **Mở web** button opens
+  the same episode in the website player.
 - Some older Android TV screens or pairing features have no direct equivalent.
 - This is an unofficial third-party client. Publishing it to the App Store is
   likely to require rights to the streamed content; TestFlight or private
