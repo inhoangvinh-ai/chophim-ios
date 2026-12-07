@@ -6,7 +6,7 @@ Pod::Spec.new do |s|
   s.author         = 'Chophim'
   s.homepage       = 'https://chophim-cdn.fun'
   s.platforms      = { :ios => '16.4' }
-  s.source         = { git: 'https://github.com/inhoang-ai/chophim-ios.git' }
+  s.source         = { git: 'https://github.com/inhoangvinh-ai/chophim-ios.git' }
   s.static_framework = true
   s.swift_version  = '5.9'
 
