@@ -781,9 +781,9 @@ final class ChophimHlsLocalServer {
     range: String?,
     allowHeaderFallback: Bool,
     completion: @escaping (Data?, URLResponse?, Error?) -> Void
-  ) {
+  ) -> URLSessionDataTask {
     let request = makeRequest(url: url, method: method, headers: headers, range: range)
-    urlSession.dataTask(with: request) { [weak self] data, response, error in
+    return urlSession.dataTask(with: request) { [weak self] data, response, error in
       guard let self else { return }
       let status = (response as? HTTPURLResponse)?.statusCode ?? -1
       self.record(method: method, status: status, url: url, error: error, variant: nil)
@@ -802,7 +802,7 @@ final class ChophimHlsLocalServer {
         return
       }
       completion(data, response, error)
-    }.resume()
+    }
   }
 
   private func tryFallbackDataRequests(
